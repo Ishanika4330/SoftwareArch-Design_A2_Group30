@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PPDK Learn &amp; Grow</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  /* Shell only. The first rule keeps the calm overlay hidden if Tailwind cannot load. */
+  #calm-overlay.hidden { display: none; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body class="bg-slate-50">
+<header id="app-shell"></header>
+<main class="max-w-6xl mx-auto p-4 space-y-6">
+  <div id="child-view"></div>
+  <div id="teacher-view" hidden></div>
+  <div id="progress-view" hidden></div>
+</main>
+
+<script>
+// theme.js (inline)
+window.PPDK_THEME = {
+  shell: "sticky top-0 z-10 bg-white/90 backdrop-blur border-b border-indigo-100",
+  card: "bg-white/95 rounded-3xl border border-indigo-100/90 p-6 shadow-sm shadow-indigo-950/5",
+  softBlueCard: "bg-sky-50/80 rounded-3xl border border-sky-200/80 p-6",
+  softPurpleCard: "bg-purple-50/80 rounded-3xl border border-purple-200/80 p-6",
+  titleText: "text-3xl font-bold tracking-tight text-indigo-950",
+  sectionLabel: "text-xs font-bold uppercase tracking-wider text-purple-700",
+  cardTitle: "text-xl font-bold text-sky-900",
+  promptText: "text-lg font-medium text-indigo-900",
+  bodyText: "text-base leading-relaxed text-slate-600",
+  statusText: "text-sm font-semibold text-teal-800",
+  btnPrimary: "min-h-[68px] px-6 py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-lg font-semibold active:scale-[0.98] transition",
+  btnSky: "min-h-[68px] px-6 py-3.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-lg font-semibold active:scale-[0.98] transition",
+  btnLavender: "min-h-[64px] px-5 py-3 rounded-2xl bg-purple-100 hover:bg-purple-200 text-purple-950 text-base font-semibold active:scale-[0.98] transition",
+  btnGhost: "min-h-[56px] px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-base font-medium active:scale-[0.98] transition",
+  badgeCalm: "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-indigo-100 text-indigo-900 text-sm font-semibold",
+  badgeReward: "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-teal-100 text-teal-900 text-sm font-semibold",
+};
+
+window.PPDK_STATE = Object.assign({
+  role: "child", online: true, language: "en", lang: "en",
+  activeLearnerId: "L-101", learnerId: "L-101",
+  settings: { textSize: "lg", audioSpeed: 1 },
+}, window.PPDK_STATE);
+</script>
+
+<script src="./storage-helpers.js"></script>
+<script src="./child-ui.js"></script>
+<script src="./activities-ui.js"></script>
+<script>
+// activities-ui fills state.activities with its own list. Clear it so teacher-ui
+// can create its own lit-1 ... soc-2 list (with titles, domains and tiers).
+window.PPDK_STATE.activities = [];
+</script>
+<script src="./teacher-ui.js"></script>
+<script src="./progress-ui.js"></script>
+
+<script>
+// Shell and adapter
+(function () {
+  const S = window.PPDK_STATE;
+  const T = window.PPDK_THEME;
+  const $ = (id) => document.getElementById(id);
+  const emit = (name, detail) => window.dispatchEvent(new CustomEvent("ppdk:" + name, { detail }));
+
+  // Matched by meaning: soc-1 is "Taking Turns Story", soc-2 is "Emotion Faces".
+  const ID_MAP = {
+    "lit-1": "sounds", "lit-2": "labels", "num-1": "count", "num-2": "shop",
+    "cog-1": "switch", "cog-2": "patterns", "com-1": "aac", "com-2": "sentence",
+    "soc-1": "turns", "soc-2": "feelings",
+  };
+
+  $("app-shell").className = T.shell;
+  $("app-shell").innerHTML = `
+    <nav class="max-w-6xl mx-auto flex flex-wrap items-center gap-2 p-3">
+      <strong class="mr-auto text-indigo-950">PPDK Learn &amp; Grow</strong>
+      <button type="button" data-role="child">Child View</button>
+      <button type="button" data-role="teacher">Teacher View</button>
+      <button type="button" id="shell-lang"></button>
+      <button type="button" id="shell-net"></button>
+    </nav>`;
+
+  const pill = (on) => "min-h-[48px] px-4 rounded-2xl font-semibold border " +
+    (on ? "bg-indigo-600 text-white border-indigo-600" : "bg-white text-indigo-950 border-indigo-200");
+
+  function paintShell() {
+    document.querySelectorAll("#app-shell [data-role]").forEach((b) => {
+      b.className = pill(b.dataset.role === S.role);
+      b.setAttribute("aria-pressed", String(b.dataset.role === S.role));
+    });
+    $("shell-lang").className = $("shell-net").className = pill(false);
+    $("shell-lang").textContent = S.lang === "bm" ? "Language: BM" : "Language: EN";
+    $("shell-net").textContent = S.online ? "🟢 Online" : "🔴 Offline";
+  }
+
+  // teacher-ui state -> what activities, progress and storage read
+  let currentLearner = null;
+  function syncFromTeacher() {
+    const id = S.activeLearnerId;
+    const learner = (S.learners || []).find((l) => l.learnerID === id);
+    if (learner) {
+      S.assignedActivities = learner.assignedIds.map((a) => ID_MAP[a]).filter(Boolean);
+      S.difficulty = Number(String(learner.difficultyTier).replace(/\D/g, "")) || 1;
+    }
+
+    // activities-ui reads one rule object. Attach the active rule with the lowest
+    // pass mark to the array itself, so teacher-ui still sees a normal array.
+    const rules = S.rewardRules;
+    if (Array.isArray(rules)) {
+      const rule = rules.filter((r) => r.active).sort((a, b) => a.minScore - b.minScore)[0];
+      Object.assign(rules, {
+        enabled: !!rule,
+        minScore: rule?.minScore,
+        points: rule?.points,
+        badgeName: rule?.badgeName,
+        badgeEvery: 5,
+      });
+    }
+
+    S.learnerId = id;
+    if (id !== currentLearner) {
+      currentLearner = id;
+      window.PPDK_STORAGE.selectLearner(id);
+      resetProgress();
+    }
+    window.PPDKChild?.refresh();
+  }
+
+  // progress-ui clears its own learner choice when it renders as "child".
+  function resetProgress() {
+    const role = S.role;
+    S.role = "child";
+    window.PPDK_PROGRESS.render();
+    S.role = role;
+    window.PPDK_PROGRESS.render();
+  }
+
+  function setRole(role) {
+    syncFromTeacher();
+    S.role = role;
+    const teacher = role === "teacher";
+    if (!teacher) window.speechSynthesis?.cancel();
+    $("child-view").hidden = teacher;
+    $("teacher-view").hidden = $("progress-view").hidden = !teacher;
+    emit("role", role);                 // progress-ui renders
+    window.PPDKActivities.refresh();    // clears or redraws activities
+    window.PPDKChild.refresh();
+    emit("progress", {});
+    paintShell();
+  }
+
+  // One language for every module (also fired by the EN/BM buttons in activities-ui)
+  window.addEventListener("ppdk:language", (e) => {
+    S.lang = S.language = e.detail === "bm" ? "bm" : "en";
+    document.documentElement.lang = S.lang === "bm" ? "ms" : "en";
+    window.PPDKActivities.refresh();
+    emit("state");
+    window.PPDK_PROGRESS.render();
+    paintShell();
+  });
+
+  // child-ui AAC and calm-break logs -> saved attempts
+  let calmStart = 0;
+  window.addEventListener("ppdk:log", (e) => {
+    const d = e.detail || {};
+    const event = {
+      id: Date.now() + "-" + Math.random().toString(36).slice(2),
+      learnerId: S.learnerId,
+      timestamp: d.time || new Date().toISOString(),
+      language: S.lang === "bm" ? "ms" : "en",
+    };
+    if (d.type === "aac") {
+      Object.assign(event, { kind: "aac", activityId: "aac", answer: { request: d.request } });
+    } else if (d.type === "calm-break") {
+      event.kind = "calm";
+      if (d.action === "start") calmStart = Date.now();
+      else event.seconds = Math.round((Date.now() - calmStart) / 1000);
+    } else return;
+    emit("attempt", event);
+  });
+
+  $("app-shell").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.role) setRole(b.dataset.role);
+    if (b.id === "shell-lang") emit("language", S.lang === "bm" ? "en" : "bm");
+    if (b.id === "shell-net") {
+      const online = !S.online;
+      // storage-helpers and child-ui already listen for these browser events
+      window.dispatchEvent(new Event(online ? "online" : "offline"));
+      S.online = online && navigator.onLine !== false;
+      window.PPDKChild.refresh();
+      window.PPDK_PROGRESS.render();
+      paintShell();
+    }
+  });
+  window.addEventListener("online", () => setTimeout(paintShell));
+  window.addEventListener("offline", () => setTimeout(paintShell));
+
+  // Runs after teacher-ui's own handlers, including ones that re-render its view
+  ["click", "change", "input", "submit"].forEach((type) =>
+    $("teacher-view").addEventListener(type, syncFromTeacher));
+
+  setRole(S.role);
+})();
+</script>
+</body>
+</html>
